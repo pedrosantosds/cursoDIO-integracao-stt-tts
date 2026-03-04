@@ -1,0 +1,168 @@
+#Captação de Áudio
+language = 'en'
+ Referência: https://gist.github.com/korakot/c21c3476c024ad6d56d5f48b0bca92be
+
+from IPython.display import Audio, display, Javascript
+from google.colab import output
+from base64 import b64decode
+
+# Código JavaScript para gravar áudio do usuário usando a "MediaStream Recording API"
+RECORD = """
+const sleep  = time => new Promise(resolve => setTimeout(resolve, time))
+const b2text = blob => new Promise(resolve => {
+  const reader = new FileReader()
+  reader.onloadend = e => resolve(e.srcElement.result)
+  reader.readAsDataURL(blob)
+})
+var record = time => new Promise(async resolve => {
+  stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  recorder = new MediaRecorder(stream)
+  chunks = []
+  recorder.ondataavailable = e => chunks.push(e.data)
+  recorder.start()
+  await sleep(time)
+  recorder.onstop = async ()=>{
+    blob = new Blob(chunks)
+    text = await b2text(blob)
+    resolve(text)
+  }
+  recorder.stop()
+})
+"""
+
+def record(sec=5):
+  # Executa o código JavaScript para gravar o áudio
+  display(Javascript(RECORD))
+  # Recebe o áudio gravado como resultado do JavaScript
+  js_result = output.eval_js(f"record({int(sec*1000)})")
+   # Decodifica o áudio em base64
+  audio_bytes = b64decode(js_result.split(',')[1])
+  # Salva o áudio em um arquivo
+  file_name = 'request_audio.wav'
+
+  path = f"/content/{file_name}"
+  with open(path, 'wb') as f:
+    f.write(audio_bytes)
+  # Retorna o caminho do arquivo de áudio (pasta padrão do Google Colab)
+  return path
+# Grava o áudio do usuário por um tempo determinado (padrão 5 segundos)
+print('Ouvindo...\n')
+record_file = record(sec=5)
+
+# Exibe o áudio gravado
+display(Audio(record_file, autoplay=False))
+# 2 bloco #
+## Transcrição com o Whisper ##
+!pip -q install openai-whisper
+import whisper
+
+# Selecione o modelo do Whisper que melhor atenda às suas necessidades:
+# https://github.com/openai/whisper#available-models-and-languages
+model = whisper.load_model("small")
+
+# Transcreve o audio gravado anteriormente.
+result = model.transcribe(record_file, fp16=False, language=language)
+transcription = result["text"].strip()
+print("📝 Você disse(transcrição): ")
+print(transcription)
+
+#3 bloco#
+##Integração com o API da OpenAI##
+pip -q install --upgrade openai
+
+import os
+
+# Documentação Oficial da API OpenAI: https://platform.openai.com/docs/api-reference/introduction
+# Informações sobre o Período Gratuito: https://help.openai.com/en/articles/4936830
+
+# Para gerar uma API Key:
+# 1. Crie uma conta na OpenAI
+# 2. Acesse a seção "API Keys"
+# 3. Clique em "Create API Key"
+# Link direto: https://platform.openai.com/account/api-keys
+
+# Substitua o texto "TODO" por sua API Key da OpenAI, ela será salva como uma variável de ambiente.
+os.environ['OPENAI_API_KEY'] = ''
+import json, os
+from openai import OpenAI
+
+# Certifique-se de que a variável de ambiente OPENAI_API_KEY foi definida
+# na célula anterior (YfQYt9oUhL8a) ou diretamente aqui para fins de teste.
+# Exemplo: os.environ['OPENAI_API_KEY'] = 'SUA_CHAVE_AQUI'
+
+# Acessa a API Key pelo nome da variável de ambiente.
+client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY").strip())
+
+schema_only = {
+    "type": "object",
+    "properties": {
+        "original": {"type": "string"},
+        "corrected": {"type": "string"},
+        "natural": {"type": "string"},
+        "mistakes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "issue": {"type": "string"},
+                    "fix": {"type": "string"},
+                    "why": {"type": "string"},
+                },
+                "required": ["issue", "fix", "why"],
+                "additionalProperties": False,
+            },
+        },
+        "tip": {"type": "string"},
+        "reply_to_say": {"type": "string"},
+    },
+    "required": ["original", "corrected", "natural", "mistakes", "tip", "reply_to_say"],
+    "additionalProperties": False,
+}
+
+system_prompt = (
+    "You are an English tutor for speaking practice. "
+    "Correct grammar while keeping meaning, provide a more natural alternative, "
+    "explain the main mistakes briefly, and give one short study tip. "
+    "Be encouraging and concise."
+)
+
+user_prompt = f"Student sentence:\n{transcription}"
+
+resp = client.responses.create(
+    model="gpt-4o-mini",
+    instructions=system_prompt,
+    input=user_prompt,
+    text={
+        "format": {
+            "type": "json_schema",
+            "name": "english_correction",   # ✅ ISSO resolve o erro: text.format.name
+            "schema": schema_only,          # ✅ schema direto aqui
+        }
+    }
+)
+
+data = json.loads(resp.output_text)
+print(json.dumps(data, indent=2))
+
+# 4 Bloco #
+## Text to speak pelo gTTS##
+!pip -q install gTTS
+from gtts import gTTS
+from IPython.display import Audio, display
+
+# Se você está usando a saída estruturada:
+# - se data for dict (json), use data["reply_to_say"]
+# - se data for Pydantic (output_parsed), use data.reply_to_say
+
+try:
+    text_to_speak = data["corrected"]      # caso data seja dict
+except TypeError:
+    text_to_speak = data.reply_to_say         # caso data seja Pydantic
+
+# Gera áudio (em inglês) e salva como MP3
+response_audio = "/content/response_audio.mp3"
+tts = gTTS(text=text_to_speak, lang="en", slow=False)
+tts.save(response_audio)
+
+# Toca o áudio (use display para funcionar bem no Colab)
+display(Audio(response_audio, autoplay=True))
